@@ -1500,10 +1500,16 @@ static bool next_loads_ss() {
     return false;
 }
 
+// デバッガ（debugger.cpp）: 止める場所があるときだけ立つ。立っていなければ、命令ごとの確かめは s_dbg_any の 1 回だけ
+bool g_dbgr_armed = false;
+bool dbgr_hit(uint32_t lin);
+uint32_t cpu_seg_base(const Cpu* c, int s) { return c->sr[s] == c->csel[s] ? c->cbase[s] : (uint32_t)c->sr[s] << 4; }
+bool cpu_code32(const Cpu* c) { return c->sr[CS_] == c->csel[CS_] && c->cbig[CS_]; }
+
 int cpu_run(Cpu* c, int budget) {
     C = c; M = c->m;
     int used = 0;
-    s_dbg_any = g_snap_cs >= 0 || g_itr_at || g_itr_stop_cs >= 0 || s_tr_on || g_prof_lin || g_prof;
+    s_dbg_any = g_snap_cs >= 0 || g_itr_at || g_itr_stop_cs >= 0 || s_tr_on || g_prof_lin || g_prof || g_dbgr_armed;
     while (used < budget) {
         if (g_irq_hint && (C->fl & FL_IF) && !C->inhibit_irq && (C->halted || !next_loads_ss())) {
             int v = pic_acknowledge(M);
@@ -1512,6 +1518,8 @@ int cpu_run(Cpu* c, int budget) {
         }
         C->inhibit_irq = 0;
         if (C->halted) { used = budget; break; }
+        // デバッガの止める場所（ブレークポイント・ステップオーバーの戻り先）
+        if (DW_UNLIKELY(s_dbg_any) && g_dbgr_armed && dbgr_hit((sbase(CS_) + C->ip) & g_addr_mask)) { used = budget; break; }
         uint16_t cs0 = C->sr[CS_]; uint32_t ip0 = C->ip;
         if (DW_UNLIKELY(g_dbg_on)) dbg_note_insn(M);
         if (DW_UNLIKELY(g_if_track)) {

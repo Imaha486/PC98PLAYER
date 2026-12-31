@@ -3,8 +3,8 @@
 // Keep this file ASCII only: rc.exe reads it in the system code page (CP932),
 // and a UTF-8 comment at the end of a line can swallow the next line.
 #pragma once
-#define PC98P_VER_Y   26
-#define PC98P_VER_M   11
-#define PC98P_VER_D   20
+#define PC98P_VER_Y   27
+#define PC98P_VER_M   1
+#define PC98P_VER_D   1
 #define PC98P_VER_REV 0
-#define PC98P_VER_STR "261120"
+#define PC98P_VER_STR "270101"

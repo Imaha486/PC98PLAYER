@@ -408,6 +408,7 @@ extern Machine* g_m;
 Machine* machine_create(const Config& cfg);
 void     machine_destroy(Machine* m);
 void     machine_run_frame(Machine* m);          // 1 フレームぶん進める
+void     machine_debug_step(Machine* m);         // デバッガの 1 命令（止めている間）
 void     machine_raise_irq(Machine* m, int irq);
 void     machine_eoi(Machine* m, int irq);
 void     machine_key(Machine* m, uint8_t scancode, bool down);

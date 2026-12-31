@@ -28,6 +28,8 @@
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 #endif
 #include <stdio.h>
+#include <wctype.h>
+#include <ctype.h>
 #include <string>
 #include <vector>
 #include <deque>
@@ -37,6 +39,8 @@
 #include "../core/fdreal.h"
 #include "../core/hdimage.h"
 #include "../core/opna_renderer.h"
+#include "../core/debugger.h"
+#include "../core/disasm86.h"
 #include "ini_rewrite.h"
 #include "version.h"
 #include <algorithm>
@@ -399,6 +403,7 @@ static void update_title() {
     if (g_turbo) t += L"  [早送り]";
     if (ime_is_open()) t += L"  [日本語入力]";
     if (g_memedit_paused) t += L"  [一時停止中: エディタ操作中]";
+    if (g_dbgr_paused) t += L"  [デバッガで停止中]";
     SetWindowTextW(g_hwnd, t.c_str());
 }
 
@@ -452,7 +457,8 @@ static const int OT_REBOOT_X = 334, OT_REBOOT_W = 128;         // ボタン（�
 static const int OT_SET_X = 468, OT_SET_W = 144;               // 画面＆サウンド設定（再起動の右）
 static const int OT_MEM_X = 334, OT_MEM_W = 136, OT_MEM_Y = FD_Y - 28;   // メモリエディタ（再起動の上の段）
 static const int OT_CODE_X = 476, OT_CODE_W = 136;                         // コードエディタ（メモリエディタの右）
-enum { HIT_FD_INSERT = -2, HIT_FD_EJECT = -3, HIT_FD_NEXT = -4, HIT_FD_PREV = -5, HIT_REBOOT = -6, HIT_MEMEDIT = -7, HIT_FD_UNIT = -8, HIT_CODEEDIT = -9, HIT_SETTINGS = -10 };
+static const int OT_DBG_X = 500, OT_DBG_W = 112, OT_DBG_Y = FD_BOX_Y + 5, OT_DBG_H = 18;   // デバッガ（「その他」の見出しの段の右）
+enum { HIT_FD_INSERT = -2, HIT_FD_EJECT = -3, HIT_FD_NEXT = -4, HIT_FD_PREV = -5, HIT_REBOOT = -6, HIT_MEMEDIT = -7, HIT_FD_UNIT = -8, HIT_CODEEDIT = -9, HIT_SETTINGS = -10, HIT_DEBUGGER = -11 };
 // 画面＆サウンド設定の窓（settings.inc）
 namespace settingsdlg { static HWND s_wnd = nullptr; static void open(); }
 static void open_settings();
@@ -729,6 +735,7 @@ static void menu_decide() {
 
 #include "memedit.inc"
 #include "codeedit.inc"
+#include "debugger.inc"
 #include "gamepad.inc"
 
 // INI の読み直し（プログラム再起動のとき）。本体は wWinMain の近くに置く
@@ -762,6 +769,7 @@ static void do_reboot() {
     if (reloaded) apply_live_settings(old_ps);
     memedit::on_reboot();
     codeedit::on_reboot();
+    dbgui::on_reboot();
     menu_close();
     if (!g_p->floppy_error.empty()) show_toast(W(g_p->floppy_error));
     else if (!g_p->cd_error.empty()) show_toast(W(g_p->cd_error));
@@ -795,6 +803,7 @@ static int menu_hit(int x, int y) {
     }
     if (ly >= OT_MEM_Y && ly < OT_MEM_Y + FD_H && lx >= OT_MEM_X && lx < OT_MEM_X + OT_MEM_W) return HIT_MEMEDIT;
     if (ly >= OT_MEM_Y && ly < OT_MEM_Y + FD_H && lx >= OT_CODE_X && lx < OT_CODE_X + OT_CODE_W) return HIT_CODEEDIT;
+    if (ly >= OT_DBG_Y && ly < OT_DBG_Y + OT_DBG_H && lx >= OT_DBG_X && lx < OT_DBG_X + OT_DBG_W) return HIT_DEBUGGER;
     if (fd_two() && ly >= FD_PN_Y && ly < FD_PN_Y + FD_PN_H && lx >= GRID_X + 6 && lx < FD_PREV_X - 4) return HIT_FD_UNIT;
     if (g_disk_list.size() > 1 && ly >= FD_PN_Y && ly < FD_PN_Y + FD_PN_H) {
         if (lx >= FD_NEXT_X && lx < FD_NEXT_X + FD_NEXT_W) return HIT_FD_NEXT;
@@ -920,6 +929,7 @@ static void draw_menu(HDC dc, int dx, int dy, int dw, int dh) {
         draw_text(dc, X(OT_BOX_X + 10), Y(FD_BOX_Y + 8), S(14), RGB(255, 230, 150), L"その他", false, 0);
         button(OT_MEM_X, OT_MEM_Y, OT_MEM_W, FD_H, 13, L"M: メモリエディタ");
         button(OT_CODE_X, OT_MEM_Y, OT_CODE_W, FD_H, 13, L"C: コードエディタ");
+        button(OT_DBG_X, OT_DBG_Y, OT_DBG_W, OT_DBG_H, 12, L"G: デバッガ");
         button(OT_REBOOT_X, FD_Y, OT_REBOOT_W, FD_H, 12, L"R: プログラム再起動");
         button(OT_SET_X, FD_Y, OT_SET_W, FD_H, 12, L"S: 画面＆サウンド設定");
     }
@@ -1135,6 +1145,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             case 'S': if (first) open_settings(); return 0;
             case 'M': if (first) { menu_close(); memedit::show(GetModuleHandleW(nullptr)); } return 0;
             case 'C': if (first) { menu_close(); codeedit::show(GetModuleHandleW(nullptr)); } return 0;
+            case 'G': if (first) { menu_close(); dbgui::show(GetModuleHandleW(nullptr)); } return 0;
             default: return 0;
             }
             g_menu_note.clear();
@@ -1199,6 +1210,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             else if (hit == HIT_SETTINGS) open_settings();
             else if (hit == HIT_MEMEDIT) { menu_close(); memedit::show(GetModuleHandleW(nullptr)); }
             else if (hit == HIT_CODEEDIT) { menu_close(); codeedit::show(GetModuleHandleW(nullptr)); }
+            else if (hit == HIT_DEBUGGER) { menu_close(); dbgui::show(GetModuleHandleW(nullptr)); }
             return 0;
         }
         if (g_mouse_shared) { g_mouse_btn |= 1; SetCapture(h); return 0; }   // 共有モード: 押している間だけ捕まえる（窓の外で離しても届くように）
@@ -1984,6 +1996,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
         SetWindowPos(memedit::s_wnd, nullptr, ex, ey, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
         SetForegroundWindow(g_hwnd);   // キー入力はゲームの窓へ
     }
+    if (ini.geti("PC98PLAYER.DEBUGGER", 0) != 0) {   // デバッガを別の窓で開く（本体の窓の右下に並べる）
+        dbgui::show(inst);
+        RECT mr; GetWindowRect(g_hwnd, &mr);
+        RECT er; GetWindowRect(dbgui::s_wnd, &er);
+        int ex = mr.left + 40, ey = mr.top + 40;
+        if (ex + (er.right - er.left) > GetSystemMetrics(SM_CXSCREEN)) ex = std::max(0, (int)(GetSystemMetrics(SM_CXSCREEN) - (er.right - er.left)));
+        if (ey + (er.bottom - er.top) > GetSystemMetrics(SM_CYSCREEN)) ey = std::max(0, (int)(GetSystemMetrics(SM_CYSCREEN) - (er.bottom - er.top)));
+        SetWindowPos(dbgui::s_wnd, nullptr, ex, ey, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+        SetForegroundWindow(g_hwnd);
+    }
     if (ini.geti("PC98PLAYER.CODEEDITOR", 0) != 0) {   // コードエディタを別の窓で開く（本体の窓の下に並べる）
         codeedit::show(inst);
         RECT mr; GetWindowRect(g_hwnd, &mr);
@@ -2006,6 +2028,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) { running = false; break; }
             if (settingsdlg::s_wnd && IsDialogMessageW(settingsdlg::s_wnd, &msg)) continue;   // Tab で項目を移る
+            if (dbgui::pre_translate(msg)) continue;   // デバッガの F キー
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -2017,6 +2040,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
             bool mp = memedit::pause_requested() || codeedit::pause_requested();
             if (mp != g_memedit_paused) { g_memedit_paused = mp; update_title(); }
             if (mp) { MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT); next = t; continue; }
+        }
+        if (g_dbgr_paused && g_menu == MENU_NONE) {   // デバッガで止めている
+            if (g_audio.queued_frames()) audio_flush();
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 50, QS_ALLINPUT);
+            next = t;
+            continue;
         }
         if (g_menu != MENU_NONE) {
             // 止めている間は溜まった音を捨て、入力を待つだけ

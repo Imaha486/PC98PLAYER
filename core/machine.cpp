@@ -285,7 +285,10 @@ void opna_write(Machine* m, int part, uint8_t addr, uint8_t val) {
 static uint8_t opna_read_data(Machine* m, int part) {
     uint8_t a = m->opna.addr[part];
     if (part == 0) {
-        if (a == 0xFF) return m->cfg.sound_board == 86 ? 0x01 : 0x00;   // YM2608 ID
+        // 音源の種類（FFh）: YM2608 は 01h。YM2203 にこのレジスタは無いので FFh を返す。
+        // 00h を返すと、値が小さければ YM2608 と見なすドライバ（アリスソフトの MAKO など）が、26 ボードに無い
+        // 拡張ポートの BUSY（FFh）が下りるのを待ち続けて、起動の途中で止まる
+        if (a == 0xFF) return m->cfg.sound_board == 86 ? 0x01 : 0xFF;
         if (a == 0x0E) {
             // SSG I/O ポート A: 上位 2bit が割込みジャンパ、下位はジョイスティック（押していない=1）
             // 00=INT0(IRQ3) 01=INT6(IRQ13) 10=INT41(IRQ10) 11=INT5(IRQ12)
@@ -1098,12 +1101,36 @@ static void advance(Machine* m, uint32_t t) {
     m->ticks += t;
 }
 
+#if defined(__GNUC__)
+#define DW_UNLIKELY_M(x) __builtin_expect(!!(x), 0)
+#else
+#define DW_UNLIKELY_M(x) (x)
+#endif
+extern bool g_dbgr_paused;
+// デバッガの 1 命令（止めている間に呼ぶ）。CPU が HLT などで止まっていれば、割込みが来て命令を実行するまで時間を進める
+void machine_debug_step(Machine* m) {
+    extern bool g_dbgr_armed;
+    bool armed = g_dbgr_armed; g_dbgr_armed = false;   // 1 命令目の確かめはしない（今いる場所のブレークポイント）
+    for (int guard = 0; guard < 20000; guard++) {
+        bool h0 = m->cpu.halted != 0;
+        mem_fast_rebuild(m);
+        int used = cpu_run(&m->cpu, 1);
+        m->cyc_acc += (uint64_t)used * MASTER_CLOCK;
+        uint32_t t = (uint32_t)(m->cyc_acc / m->cpu_hz);
+        m->cyc_acc %= m->cpu_hz;
+        if (!h0 || !m->cpu.halted) { if (t) advance(m, t); break; }
+        advance(m, 64);   // 止まっている: 少しずつ時間を進めて割込みを待つ
+    }
+    g_dbgr_armed = armed;
+}
+
 void machine_run_frame(Machine* m) {
     // 1 回に実行するクロック数。時間にして約 4µs（8MHz で 32 クロック）を目安にし、少なくとも 96 クロック。
     // 速い CPU で細かく区切りすぎると、区切りごとの処理（周辺の時間を進める）のほうが重くなる
     int slice = (int)(m->cpu_hz / 250000u);
     if (slice < 96) slice = 96;
     while (m->frame_pos < FRAME_TICKS) {
+        if (DW_UNLIKELY_M(g_dbgr_paused)) return;   // デバッガで止めた（フレームの途中から続ける）
         if (g_poll_until) {   // GDC の状態の読み待ち（上）: CPU は止めたまま時間だけ進める
             if (m->ticks >= g_poll_until || irq_waiting(m)) { g_poll_until = 0; s_pw.n = 0; }
             else {

@@ -83,6 +83,9 @@
     <ClCompile Include="core\cdvirt.cpp" />
     <ClCompile Include="core\debugdump.cpp" />
     <ClCompile Include="core\gdcdraw.cpp" />
+    <ClCompile Include="core\debugger.cpp" />
+    <ClCompile Include="core\disasm86.cpp" />
+    <ClCompile Include="core\asm86.cpp" />
     <ClCompile Include="win32\main.cpp" />
   </ItemGroup>
   <ItemGroup>

@@ -73,6 +73,8 @@ struct CpuV1 {
 };
 
 void cpu_reset(Cpu* c, Machine* m);
+uint32_t cpu_seg_base(const Cpu* c, int s);   // セグメントのベース（線形アドレス）
+bool cpu_code32(const Cpu* c);                  // 今のコードが 32 ビットか
 // 最低 budget サイクル走らせて戻る。実際に使ったサイクル数を返す。
 int  cpu_run(Cpu* c, int budget);
 // ディスクの読み込み結果を調べる比較の記録（Trace=1 のとき、INT 1Bh の後に使う）

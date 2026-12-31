@@ -1,6 +1,8 @@
 // 検証用ハーネス（Linux）: ウインドウを出さずに走らせ、画面と音をファイルへ出す
 #include "../core/cdvirt.h"
 #include "../core/player.h"
+#include "../core/debugger.h"
+#include "../core/disasm86.h"
 #include "../core/hostfs.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,7 +80,7 @@ int main(int argc, char** argv) {
     extern int g_trace_port_lo, g_trace_port_hi; if (getenv("TRACEPORT")) sscanf(getenv("TRACEPORT"), "%x-%x", &g_trace_port_lo, &g_trace_port_hi);
     if (getenv("WATCH")) { sscanf(getenv("WATCH"), "%x-%x", &g_watch_lo, &g_watch_hi); }
     FILE* ff = fopen("/home/claude/g/pc98player/tools/font.bin", "rb");
-    g_font.resize(286848); fread(g_font.data(), 1, g_font.size(), ff); fclose(ff);
+    g_font.resize(286848); if (ff) { fread(g_font.data(), 1, g_font.size(), ff); fclose(ff); }
     FontSource fs; fs.kanji = fk; fs.ank = fa; fs.narrow = nullptr; fs.user = nullptr;
     video_set_font(fs);
 
@@ -171,6 +173,19 @@ int main(int argc, char** argv) {
             if (!init) { init = true; unsigned f0; char hx[2048]; if (sscanf(getenv("IMESJ"), "%u:%2047s", &f0, hx) == 2) { (void)f0; for (size_t i = 0; hx[i] && hx[i + 1]; i += 2) { unsigned v; sscanf(hx + i, "%2x", &v); q.push_back((uint8_t)v); } } }
             unsigned f0 = (unsigned)atoi(getenv("IMESJ"));
             if ((unsigned)f >= f0) while (!q.empty() && bios_key_put_char(p->m, q.front())) q.erase(q.begin());
+        }
+        if (getenv("DBGBP") && f == 1) { unsigned sg, of; sscanf(getenv("DBGBP"), "%x:%x", &sg, &of); dbgr_open(true); dbgr_bp_toggle((sg << 4) + of); }
+        if (g_dbgr_paused) {   // デバッガの試験: 止まったら 5 命令ステップして動かし直す
+            static int hits = 0;
+            if (hits++ < 3) for (int k = 0; k < 6; k++) {
+                Machine* mm = p->m; uint8_t cb[16]; dbgr_read(mm, dbgr_cs_lin(mm), cb, 16);
+                Disasm86 dd; disasm86(cb, 16, dbgr_code32(mm), mm->cpu.ip, &dd);
+                fprintf(stderr, "[dbg] f%d %04X:%04X AX=%04X CX=%04X  %s\n", f, mm->cpu.sr[1], mm->cpu.ip, mm->cpu.r[0] & 0xFFFF, mm->cpu.r[1] & 0xFFFF, dd.text);
+                if (k == 5) break;
+                if (k == 0 || k == 2) dbgr_step_over(mm); else dbgr_step_into(mm);
+                if (!g_dbgr_paused) { fprintf(stderr, "[dbg] running (step over)\n"); break; }
+            }
+            if (g_dbgr_paused) dbgr_resume(p->m);
         }
         p->run_frame(rend, !getenv("NOAUDIO"));
         if (getenv("FRAMEHASH") && rend) {   // 画面が変わったフレームを数える（動きのなめらかさを見る）
